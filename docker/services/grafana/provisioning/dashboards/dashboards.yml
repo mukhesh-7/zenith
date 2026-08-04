@@ -1,0 +1,15 @@
+# Dashboards are provisioned from files so they are not lost with the volume.
+
+apiVersion: 1
+
+providers:
+  - name: zenith
+    orgId: 1
+    folder: Zenith
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/provisioning/dashboards/json
+      foldersFromFilesStructure: false

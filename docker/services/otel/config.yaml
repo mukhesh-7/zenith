@@ -1,0 +1,56 @@
+# OpenTelemetry Collector.
+#
+# The collector is the reason instrumentation is not coupled to a backend: changing
+# where telemetry goes is a change to this file, not a re-instrumentation of the
+# codebase (ADR-0015).
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Bounded queues, so a telemetry backlog can never become the application's memory
+  # problem. Telemetry is the first thing that should be dropped under pressure.
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 75
+    spike_limit_percentage: 15
+
+  batch:
+    timeout: 5s
+    send_batch_size: 512
+
+  resource:
+    attributes:
+      - key: platform
+        value: zenith
+        action: upsert
+
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    resource_to_telemetry_conversion:
+      enabled: true
+
+  # Traces go nowhere by default; pointing at a backend that does not exist would
+  # fill the collector's queue with retries.
+  debug:
+    verbosity: basic
+
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [prometheus]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [debug]
+  telemetry:
+    logs:
+      level: warn

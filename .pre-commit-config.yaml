@@ -1,0 +1,76 @@
+# Local enforcement of the gates that CI enforces anyway (ADR-0020).
+# Install once with:  make hooks
+#
+# Everything here must be fast. Slow hooks get bypassed with --no-verify, and a
+# bypassed gate is not a gate.
+
+default_install_hook_types: [pre-commit, commit-msg]
+default_language_version:
+  python: python3.12
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=512]
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+        exclude: ^docker/services/  # provisioning files use templating tags
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: detect-private-key
+      - id: no-commit-to-branch
+        args: [--branch, main]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.9.4
+    hooks:
+      - id: ruff
+        args: [--fix, --exit-non-zero-on-fix]
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.14.1
+    hooks:
+      - id: mypy
+        args: [--strict]
+        files: ^src/
+        additional_dependencies:
+          - pydantic>=2.10
+          - pydantic-settings>=2.7
+
+  # Secret scanning. No credential reaches source control (07-security §7).
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.23.1
+    hooks:
+      - id: gitleaks
+
+  # Architecture contracts R1–R9. Runs on the whole graph, so it is a manual/CI
+  # hook by default rather than a per-file one.
+  - repo: local
+    hooks:
+      - id: import-linter
+        name: import contracts (R1–R9)
+        entry: uv run lint-imports
+        language: system
+        pass_filenames: false
+        files: ^(src/|\.importlinter$)
+
+      - id: env-contract
+        name: .env.example covers every required setting
+        entry: uv run python scripts/check_env.py
+        language: system
+        pass_filenames: false
+        files: ^(\.env\.example|src/zenith/shared/config/)
+
+      - id: license-consistency
+        name: LICENSE and pyproject agree
+        entry: uv run python scripts/check_license.py
+        language: system
+        pass_filenames: false
+        files: ^(LICENSE|pyproject\.toml)$

@@ -1,0 +1,42 @@
+# Keep the build context small and keep secrets out of image layers.
+
+# Version control and local tooling
+.git
+.gitignore
+.github
+.pre-commit-config.yaml
+.ruff_cache
+.mypy_cache
+.pytest_cache
+.coverage
+.coverage.*
+htmlcov
+
+# Secrets — never in a build context
+.env
+.env.*
+!.env.example
+
+# The knowledge vault and documentation are not part of the runtime image
+zenith-brain
+docs
+prd.md
+CLAUDE.md
+CHANGELOG.md
+
+# Python build artefacts and virtualenvs
+__pycache__
+*.py[cod]
+*.egg-info
+.venv
+venv
+dist
+build
+
+# Tests are run in CI, not inside the runtime image
+tests
+
+# Docker's own files; the Dockerfile is passed explicitly, but the standalone
+# image needs its entrypoint from the context.
+docker
+!docker/standalone-entrypoint.sh

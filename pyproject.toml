@@ -1,0 +1,181 @@
+[project]
+name = "zenith"
+version = "0.2.0"
+description = "AI model intelligence platform — discovers, normalizes, compares, and reports on model releases."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "mukhesh-7" }]
+requires-python = ">=3.12,<3.13"
+
+# Runtime dependencies.
+dependencies = [
+    "fastapi>=0.115,<0.116",
+    "uvicorn[standard]>=0.34,<0.35",
+    "pydantic>=2.10,<3",
+    "pydantic-settings>=2.7,<3",
+    "sqlalchemy[asyncio]>=2.0.36,<2.1",
+    "asyncpg>=0.30,<0.31",
+    "alembic>=1.14,<1.15",
+    "redis>=5.2,<6",
+    "boto3>=1.35,<2",
+    "structlog>=24.4,<25",
+    "prometheus-client>=0.21,<0.22",
+    "opentelemetry-sdk>=1.29,<2",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.29,<2",
+    "opentelemetry-instrumentation-fastapi>=0.50b0",
+]
+
+[project.scripts]
+zenith = "zenith.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/zenith-platform/zenith"
+Documentation = "https://github.com/zenith-platform/zenith/tree/main/docs"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<9",
+    "pytest-asyncio>=0.25,<0.26",
+    "pytest-cov>=6.0,<7",
+    "httpx>=0.28,<0.29",
+    "ruff>=0.9,<0.10",
+    "mypy>=1.14,<2",
+    "import-linter>=2.1,<3",
+    "testcontainers[postgres,redis,minio]>=4.9,<5",
+    "boto3-stubs[s3]>=1.35,<2",
+    # No types-redis: redis 5.x ships its own inline types (py.typed), and the
+    # stub package targets 4.6 — it shadows them and reports real methods missing.
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/zenith"]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ruff — lint + format. Formatting is not a matter of taste (CLAUDE.md §5).
+# ─────────────────────────────────────────────────────────────────────────────
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",    # pycodestyle
+    "F",         # pyflakes
+    "I",         # isort
+    "N",         # pep8-naming
+    "UP",        # pyupgrade
+    "B",         # bugbear
+    "A",         # builtins shadowing
+    "C4",        # comprehensions
+    "DTZ",       # naive datetimes
+    "T20",       # no print
+    "SIM",       # simplify
+    "TID",       # tidy imports (banned-api lives here)
+    "PTH",       # pathlib over os.path
+    "RUF",
+    "ASYNC",     # async correctness
+    "BLE",       # blind except — allowed only where a probe must never raise
+    "S",         # bandit-style security rules
+    "ARG",       # unused arguments
+    "SLF",       # private member access
+    "PL",        # pylint subset
+]
+ignore = [
+    "PLR0913",   # explicit DI means wide constructors; that is the point (ADR-0003)
+    "S101",      # assert — allowed, and re-enabled outside tests via per-file rules
+    # `platform`, `http`, and `logging` are always imported absolutely as
+    # `zenith.platform`, `zenith.interfaces.http`, so nothing is actually shadowed.
+    "A005",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The Clock protocol's only implementation is the one place a real clock may be read.
+"src/zenith/shared/kernel/clock.py" = ["DTZ005"]
+# Alembic's generated harness has its own conventions.
+"migrations/*" = ["INP001", "ARG001"]
+# Tests may assert, may use fixtures with unused args, and may hardcode test credentials.
+"tests/*" = ["S101", "S105", "S106", "ARG001", "ARG002", "PLR2004"]
+"scripts/*" = ["T201"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"requests".msg = "No bare HTTP. Every outbound call goes through platform/http (ADR-0018)."
+"httpx".msg = "No bare HTTP. Every outbound call goes through platform/http (ADR-0018)."
+"datetime.datetime.now".msg = "Inject a Clock (shared.kernel.clock) — see CLAUDE.md §5."
+"datetime.datetime.utcnow".msg = "Deprecated and naive. Inject a Clock (shared.kernel.clock)."
+
+[tool.ruff.lint.isort]
+known-first-party = ["zenith"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# mypy — strict everywhere; the domain and application layers additionally
+# forbid the escape hatches (ADR-0018, ADR-0020).
+# ─────────────────────────────────────────────────────────────────────────────
+[tool.mypy]
+python_version = "3.12"
+# The pydantic plugin is what makes `mypy --strict` understand model constructors
+# and validators. Without it, every settings section reads as untyped.
+plugins = ["pydantic.mypy"]
+strict = true
+warn_unreachable = true
+warn_no_return = true
+show_error_codes = true
+pretty = true
+files = ["src", "tests"]
+mypy_path = "src"
+namespace_packages = true
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["zenith.modules.*.domain.*", "zenith.modules.*.application.*"]
+disallow_any_explicit = true
+disallow_any_unimported = true
+
+[[tool.mypy.overrides]]
+module = ["testcontainers.*"]
+ignore_missing_imports = true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# pytest
+# ─────────────────────────────────────────────────────────────────────────────
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = [
+    "--strict-markers",
+    "--strict-config",
+    "-ra",
+]
+markers = [
+    "integration: needs a real Postgres/Redis/MinIO via testcontainers (needs a Docker daemon)",
+]
+
+[tool.coverage.run]
+source = ["src/zenith"]
+branch = true
+omit = [
+    # Process entrypoints: exercised by the Compose bring-up gate, not by unit tests.
+    "src/zenith/__main__.py",
+    "src/zenith/bootstrap/roles/*.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+fail_under = 80
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "\\.\\.\\.",
+]

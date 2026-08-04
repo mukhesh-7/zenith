@@ -1,0 +1,152 @@
+; Import contracts R1–R9 from docs/architecture/09-folder-structure.md §4.
+;
+; These are the mechanical form of the architecture. A violation fails the build
+; (ADR-0020). Exemptions are possible but must be written here with a justification
+; and reviewed; more than two in a quarter triggers a boundary review (risk AR-01).
+;
+; Run with:  make contracts   (or: uv run lint-imports)
+
+[importlinter]
+root_packages =
+    zenith
+include_external_packages = True
+
+; ── R1 ───────────────────────────────────────────────────────────────────────
+; The domain layer imports nothing. Rule 1 of the five.
+[importlinter:contract:r1-domain-imports-nothing]
+name = R1 — domain imports only stdlib and shared.kernel
+type = forbidden
+source_modules =
+    zenith.modules.analysis.domain
+    zenith.modules.benchmarking.domain
+    zenith.modules.catalog.domain
+    zenith.modules.competition.domain
+    zenith.modules.delivery.domain
+    zenith.modules.discovery.domain
+    zenith.modules.knowledge.domain
+    zenith.modules.visualization.domain
+forbidden_modules =
+    zenith.platform
+    zenith.interfaces
+    zenith.bootstrap
+    zenith.shared.config
+    zenith.shared.observability
+    fastapi
+    sqlalchemy
+    redis
+    boto3
+    pydantic
+    structlog
+    alembic
+    opentelemetry
+
+; ── R2 ───────────────────────────────────────────────────────────────────────
+[importlinter:contract:r2-application-layer]
+name = R2 — application imports domain, shared, and other modules' api only
+type = forbidden
+source_modules =
+    zenith.modules.analysis.application
+    zenith.modules.benchmarking.application
+    zenith.modules.catalog.application
+    zenith.modules.competition.application
+    zenith.modules.delivery.application
+    zenith.modules.discovery.application
+    zenith.modules.knowledge.application
+    zenith.modules.visualization.application
+forbidden_modules =
+    zenith.platform
+    zenith.interfaces
+    zenith.bootstrap
+    fastapi
+    sqlalchemy
+    redis
+    boto3
+
+; ── R3 + layered dependency direction ────────────────────────────────────────
+; interfaces → modules → platform → shared. Higher layers may import lower ones,
+; never the reverse. This single contract carries R6, R8, and R9.
+[importlinter:contract:r3-layer-direction]
+name = R3/R6/R8/R9 — dependencies point inward
+type = layers
+layers =
+    zenith.interfaces
+    zenith.modules
+    zenith.platform
+    zenith.shared
+exhaustive = false
+
+; ── R4 ───────────────────────────────────────────────────────────────────────
+; Module privacy: only modules/<x>/api.py is importable from outside module <x>.
+[importlinter:contract:r4-module-privacy]
+name = R4 — modules are independent; only api.py is public
+type = independence
+modules =
+    zenith.modules.analysis
+    zenith.modules.benchmarking
+    zenith.modules.catalog
+    zenith.modules.competition
+    zenith.modules.delivery
+    zenith.modules.discovery
+    zenith.modules.knowledge
+    zenith.modules.visualization
+
+; ── R5 ───────────────────────────────────────────────────────────────────────
+; Driving adapters talk to module APIs and bootstrap — never to infrastructure
+; adapters directly. If a router needs a repository, the wiring is wrong.
+[importlinter:contract:r5-interfaces-avoid-platform]
+name = R5 — interfaces may not import platform directly
+type = forbidden
+source_modules =
+    zenith.interfaces
+forbidden_modules =
+    zenith.platform
+; DIRECT imports only. `interfaces -> bootstrap -> platform` is not a violation —
+; it is the composition root doing its job: the driving adapter receives a built
+; object graph without naming any of the concrete classes in it. What R5 forbids is
+; a router or a runner reaching for an adapter itself.
+;
+; No exemptions are in force. (More than two in a quarter triggers a boundary
+; review — see Import Rules in the vault.)
+allow_indirect_imports = True
+
+; ── R6 ───────────────────────────────────────────────────────────────────────
+; Restated explicitly because it is the rule most often broken by "just one import".
+[importlinter:contract:r6-platform-is-generic]
+name = R6 — platform may not import modules
+type = forbidden
+source_modules =
+    zenith.platform
+forbidden_modules =
+    zenith.modules
+    zenith.interfaces
+    zenith.bootstrap
+
+; ── R8 ───────────────────────────────────────────────────────────────────────
+[importlinter:contract:r8-shared-is-a-kernel]
+name = R8 — shared imports nothing of ours
+type = forbidden
+source_modules =
+    zenith.shared
+forbidden_modules =
+    zenith.modules
+    zenith.platform
+    zenith.interfaces
+    zenith.bootstrap
+
+; ── The kernel is stricter than the rest of shared ───────────────────────────
+; shared.kernel is what the domain is allowed to see, so it must stay
+; dependency-free. Settings validation may use pydantic; the kernel may not.
+[importlinter:contract:kernel-purity]
+name = shared.kernel is third-party-free (it is visible to the domain)
+type = forbidden
+source_modules =
+    zenith.shared.kernel
+forbidden_modules =
+    pydantic
+    pydantic_settings
+    fastapi
+    sqlalchemy
+    redis
+    boto3
+    structlog
+    opentelemetry

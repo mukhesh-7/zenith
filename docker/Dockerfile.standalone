@@ -1,0 +1,82 @@
+# Self-contained image: Postgres, Redis, MinIO, and Zenith in one container.
+#
+#   docker build -f docker/Dockerfile.standalone -t zenith:standalone .
+#   docker run -p 8000:8000 -v zenith-data:/var/lib/zenith zenith:standalone
+#
+# For sharing and evaluation. A real deployment runs the services separately
+# (docker-compose.yml) so they can be backed up, scaled, and restarted independently.
+#
+# Everything runs as the unprivileged `zenith` user — Postgres refuses to run as root
+# anyway, and one non-root user for all four processes keeps the data directory
+# ownership trivial.
+
+FROM python:3.12-slim-bookworm AS builder
+
+COPY --from=ghcr.io/astral-sh/uv:0.5.14 /uv /usr/local/bin/uv
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never
+
+WORKDIR /app
+COPY pyproject.toml uv.lock* ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-dev 2>/dev/null \
+    || uv sync --no-install-project --no-dev
+
+FROM python:3.12-slim-bookworm AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PGVERSION=15
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        tini curl ca-certificates \
+        postgresql-15 postgresql-client-15 \
+        redis-server \
+    && rm -rf /var/lib/apt/lists/*
+
+# MinIO ships as a single static binary.
+ARG MINIO_URL=https://dl.min.io/server/minio/release/linux-amd64/minio
+RUN curl -fsSL "$MINIO_URL" -o /usr/local/bin/minio \
+    && chmod +x /usr/local/bin/minio
+
+RUN groupadd --system --gid 1001 zenith \
+    && useradd --system --uid 1001 --gid zenith --create-home --shell /bin/bash zenith \
+    && mkdir -p /var/lib/zenith /var/run/postgresql \
+    && chown -R zenith:zenith /var/lib/zenith /var/run/postgresql
+
+WORKDIR /app
+
+COPY --from=builder --chown=zenith:zenith /app/.venv /app/.venv
+COPY --chown=zenith:zenith src/ /app/src/
+COPY --chown=zenith:zenith migrations/ /app/migrations/
+COPY --chown=zenith:zenith alembic.ini /app/alembic.ini
+COPY --chown=zenith:zenith docker/standalone-entrypoint.sh /usr/local/bin/zenith-standalone
+
+RUN chmod +x /usr/local/bin/zenith-standalone
+
+ENV PATH="/usr/lib/postgresql/15/bin:/app/.venv/bin:${PATH}" \
+    PYTHONPATH=/app/src \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    ZENITH_DATA_DIR=/var/lib/zenith \
+    ZENITH_ENV=local \
+    ZENITH_LOG_FORMAT=console \
+    ZENITH_DB_DSN=postgresql+asyncpg://zenith:zenith@127.0.0.1:5432/zenith \
+    ZENITH_REDIS_URL=redis://127.0.0.1:6379/0 \
+    ZENITH_S3_ENDPOINT=http://127.0.0.1:9000 \
+    ZENITH_S3_ACCESS_KEY=zenith \
+    ZENITH_S3_SECRET_KEY=zenith-secret \
+    ZENITH_API_KEY_HASH_SECRET=standalone-development-only
+
+USER zenith
+
+VOLUME ["/var/lib/zenith"]
+EXPOSE 8000 9000 9001
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
+    CMD curl -fsS http://localhost:8000/health/ready || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/zenith-standalone"]
+CMD ["serve"]

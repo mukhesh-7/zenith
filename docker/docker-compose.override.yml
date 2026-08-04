@@ -1,0 +1,49 @@
+# Local-only overrides. NOT auto-loaded: Compose picks up an override automatically
+# only when no `-f` is given, and every invocation here passes one.
+#
+#   docker compose -f docker/docker-compose.yml -f docker/docker-compose.override.yml ...
+#
+# Nothing here may be needed for correctness; if the stack only works with this file,
+# the base file is wrong.
+
+services:
+  zenith:
+    environment:
+      ZENITH_DEBUG: "true"
+      ZENITH_LOG_FORMAT: console
+      ZENITH_LOG_LEVEL: debug
+    volumes:
+      # Read-only, so `docker compose restart zenith` picks up a source change without
+      # a rebuild.
+      - ../src:/app/src:ro
+      - ../migrations:/app/migrations:ro
+      - ../alembic.ini:/app/alembic.ini:ro
+
+  migrator:
+    environment:
+      ZENITH_LOG_FORMAT: console
+    volumes:
+      - ../src:/app/src:ro
+      - ../migrations:/app/migrations:ro
+      - ../alembic.ini:/app/alembic.ini:ro
+
+  postgres:
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - max_connections=100
+      - -c
+      - log_min_duration_statement=0
+
+  redis:
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+
+  minio:
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"

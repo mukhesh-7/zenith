@@ -1,0 +1,17 @@
+# Grafana datasources, provisioned as code.
+#
+# Clicking a datasource into existence produces a Grafana whose configuration lives
+# only in its own volume — and is therefore lost with the volume, and different in
+# every environment.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s

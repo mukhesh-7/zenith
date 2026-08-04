@@ -1,0 +1,14 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "Zenith",
+      "Group": "Servers",
+      "Host": "postgres",
+      "Port": 5432,
+      "MaintenanceDB": "zenith",
+      "Username": "zenith",
+      "SSLMode": "prefer",
+      "Comment": "The stack's Postgres, reached over the `data` network. Host is the service name, port is the container port — not the published one."
+    }
+  }
+}

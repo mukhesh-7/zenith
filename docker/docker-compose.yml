@@ -1,0 +1,314 @@
+# Zenith.
+#
+#   core           postgres, redis, minio, migrator, zenith
+#   observability  otel-collector, prometheus, grafana
+#   orchestration  n8n
+#   edge           caddy
+#   dev            pgadmin, redis-commander
+#
+# `core` is the base layer, not one option among five: every other profile has a
+# depends_on reaching into it, and Compose rejects a selection whose dependencies are
+# not enabled.
+#
+# The application runs as one container serving the API, the scheduler, and the
+# workers. Splitting them back out is a command change and a second service block —
+# the roles never talk to each other except through Postgres and Redis.
+#
+# Networks are the security boundary: n8n sits on `app` only and has no route to
+# Postgres, Redis, or MinIO.
+
+name: zenith
+
+x-app-env: &app-env
+  ZENITH_ENV: ${ZENITH_ENV:-local}
+  ZENITH_LOG_LEVEL: ${ZENITH_LOG_LEVEL:-info}
+  ZENITH_LOG_FORMAT: ${ZENITH_LOG_FORMAT:-json}
+  ZENITH_DEBUG: ${ZENITH_DEBUG:-false}
+  ZENITH_DB_DSN: ${ZENITH_DB_DSN:-postgresql+asyncpg://zenith:zenith@postgres:5432/zenith}
+  ZENITH_REDIS_URL: ${ZENITH_REDIS_URL:-redis://redis:6379/0}
+  ZENITH_S3_ENDPOINT: ${ZENITH_S3_ENDPOINT:-http://minio:9000}
+  ZENITH_S3_ACCESS_KEY: ${ZENITH_S3_ACCESS_KEY:?set ZENITH_S3_ACCESS_KEY in .env}
+  ZENITH_S3_SECRET_KEY: ${ZENITH_S3_SECRET_KEY:?set ZENITH_S3_SECRET_KEY in .env}
+  ZENITH_S3_BUCKET_CAPTURES: ${ZENITH_S3_BUCKET_CAPTURES:-zenith-captures}
+  ZENITH_S3_BUCKET_ASSETS: ${ZENITH_S3_BUCKET_ASSETS:-zenith-assets}
+  ZENITH_S3_USE_TLS: ${ZENITH_S3_USE_TLS:-false}
+  ZENITH_API_KEY_HASH_SECRET: ${ZENITH_API_KEY_HASH_SECRET:?set ZENITH_API_KEY_HASH_SECRET in .env}
+  ZENITH_OTEL_ENABLED: ${ZENITH_OTEL_ENABLED:-false}
+  ZENITH_OTEL_EXPORTER_OTLP_ENDPOINT: ${ZENITH_OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
+  ZENITH_METRICS_ENABLED: ${ZENITH_METRICS_ENABLED:-true}
+  ZENITH_SHUTDOWN_GRACE_S: ${ZENITH_SHUTDOWN_GRACE_S:-30}
+
+x-app-build: &app-build
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+  image: zenith:${ZENITH_VERSION:-latest}
+
+services:
+  postgres:
+    image: postgres:16.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-zenith}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-zenith}
+      # Checksums cannot be enabled after initdb without a dump and restore.
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    command:
+      - postgres
+      - -c
+      - shared_buffers=1GB
+      - -c
+      - max_connections=200
+      - -c
+      - log_min_duration_statement=1000
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-zenith} -d ${POSTGRES_DB:-zenith}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    networks: [data]
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 4G}
+    profiles: [core]
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 1536mb
+      - --maxmemory-policy
+      - allkeys-lru
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    networks: [data]
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 2G}
+    profiles: [core]
+
+  minio:
+    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks: [data]
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 1G}
+    profiles: [core]
+
+  migrator:
+    <<: *app-build
+    command: ["migrate", "upgrade", "head"]
+    environment:
+      <<: *app-env
+    restart: on-failure
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [data]
+    depends_on:
+      postgres: {condition: service_healthy}
+      minio: {condition: service_healthy}
+    profiles: [core]
+
+  zenith:
+    <<: *app-build
+    command: ["serve"]
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      ZENITH_API_PORT: ${ZENITH_API_PORT:-8000}
+      ZENITH_API_CORS_ORIGINS: ${ZENITH_API_CORS_ORIGINS:-}
+    ports:
+      - "${ZENITH_API_PORT:-8000}:8000"
+    stop_grace_period: 40s
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health/live || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    networks: [app, data]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      minio: {condition: service_healthy}
+      migrator: {condition: service_completed_successfully}
+    deploy:
+      resources:
+        limits: {cpus: "4.0", memory: 3G}
+    profiles: [core]
+
+  n8n:
+    image: n8nio/n8n:1.73.1
+    restart: unless-stopped
+    environment:
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      GENERIC_TIMEZONE: ${TZ:-UTC}
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-local-development-key}
+      # SQLite in its own volume: giving n8n a schema in the platform's Postgres would
+      # require the network route the security architecture forbids.
+      DB_TYPE: sqlite
+      ZENITH_API_URL: http://zenith:8000
+    volumes:
+      - n8ndata:/home/node/.n8n
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    networks: [app]
+    depends_on:
+      zenith: {condition: service_healthy}
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 512M}
+    profiles: [orchestration]
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.116.1
+    restart: unless-stopped
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes:
+      - ./services/otel/config.yaml:/etc/otel/config.yaml:ro
+    networks: [app, obs]
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 512M}
+    profiles: [observability]
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    volumes:
+      - ./services/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    networks: [app, obs]
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 1G}
+    profiles: [observability]
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./services/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    networks: [obs]
+    depends_on: [prometheus]
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 512M}
+    profiles: [observability]
+
+  reverse-proxy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    volumes:
+      - ./services/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    networks: [edge, app, obs]
+    depends_on: [zenith]
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+    profiles: [edge]
+
+  pgadmin:
+    image: dpage/pgadmin4:${PGADMIN_VERSION:-9.14}
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@zenith.example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:?set PGADMIN_PASSWORD in .env}
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+      PGADMIN_DISABLE_POSTFIX: "True"
+    volumes:
+      - pgadmindata:/var/lib/pgadmin
+      - ./services/pgadmin/servers.json:/pgadmin4/servers.json:ro
+    ports:
+      - "${PGADMIN_PORT:-8080}:80"
+    networks: [data]
+    depends_on:
+      postgres: {condition: service_healthy}
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 512M}
+    profiles: [dev]
+
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    restart: unless-stopped
+    environment:
+      REDIS_HOSTS: local:redis:6379
+    ports:
+      - "${REDIS_COMMANDER_PORT:-8081}:8081"
+    networks: [data]
+    profiles: [dev]
+
+networks:
+  edge:
+    driver: bridge
+  app:
+    driver: bridge
+  data:
+    driver: bridge
+  obs:
+    driver: bridge
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+  n8ndata:
+  pgadmindata:
+  promdata:
+  grafanadata:
+  caddydata:
+  caddyconfig:

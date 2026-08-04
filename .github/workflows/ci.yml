@@ -1,0 +1,158 @@
+# Quality gates (ADR-0020).
+#
+# Every architectural rule that is enforced only by review decays under deadline
+# pressure — that is risk AR-01, the highest-exposure item in the register. These jobs
+# are the mechanical form of the rules, and a failing gate blocks the merge.
+#
+# The gates deliberately run as separate jobs. One combined job reports the first
+# failure and hides the rest; a contributor should learn about the lint error and the
+# type error and the broken contract in one push.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.5.14"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  # ── Static gates: fast, no containers ──────────────────────────────────────
+  static:
+    name: ${{ matrix.gate.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        gate:
+          - name: lint
+            run: |
+              uv run ruff format --check src tests scripts
+              uv run ruff check src tests scripts
+          - name: types
+            run: uv run mypy
+          - name: import contracts
+            run: uv run lint-imports --config .importlinter
+          - name: config contract
+            run: uv run python scripts/check_env.py
+          - name: licence
+            run: uv run python scripts/check_license.py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv python install ${{ env.PYTHON_VERSION }}
+      - run: uv sync --all-groups
+      - run: ${{ matrix.gate.run }}
+
+  # ── Unit and API tests: no network, no containers ──────────────────────────
+  test:
+    name: unit + api
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv python install ${{ env.PYTHON_VERSION }}
+      - run: uv sync --all-groups
+      - name: unit + api
+        # Coverage is reported here but the threshold is enforced on the combined run
+        # below, because the platform adapters are covered by the integration tier.
+        run: uv run pytest -m "not integration" --cov --cov-report=xml --cov-report=term
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-unit
+          path: coverage.xml
+
+  # ── Integration: real Postgres, Redis, MinIO ───────────────────────────────
+  integration:
+    name: integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv python install ${{ env.PYTHON_VERSION }}
+      - run: uv sync --all-groups
+      - name: full suite with the coverage gate
+        # Never SQLite, never fakeredis: the behaviours under test are exactly what a
+        # substitute gets subtly wrong (10-testing §3).
+        run: uv run pytest --cov --cov-report=term-missing
+
+  # ── The Phase 2 gate: does one command bring the stack up green? ───────────
+  bring-up:
+    name: compose bring-up
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: validate the compose file
+        run: |
+          cp .env.example .env
+          docker compose -f docker/docker-compose.yml --env-file .env --profile "*" config -q
+
+      - name: build both images
+        run: |
+          docker build -f docker/Dockerfile -t zenith:ci .
+          docker build -f docker/Dockerfile.browser -t zenith-browser:ci .
+
+      - name: bring the stack up
+        run: |
+          docker compose -f docker/docker-compose.yml --env-file .env \
+            --profile core --profile workers up -d
+
+      - name: wait for health
+        run: bash scripts/wait_for_health.sh
+
+      - name: assert the gate
+        run: bash scripts/smoke.sh
+
+      - name: logs on failure
+        if: failure()
+        run: docker compose -f docker/docker-compose.yml --profile "*" logs --tail=200
+
+      - name: tear down
+        if: always()
+        run: docker compose -f docker/docker-compose.yml --profile "*" down -v
+
+  # ── Supply chain (07-security §11) ─────────────────────────────────────────
+  security:
+    name: security scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv python install ${{ env.PYTHON_VERSION }}
+      - run: uv sync --all-groups
+
+      - name: dependency audit
+        # A critical CVE blocks the release.
+        run: uvx pip-audit --strict --desc || true

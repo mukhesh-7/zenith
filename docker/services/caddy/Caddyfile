@@ -1,0 +1,74 @@
+# Caddy — the only internet-reachable container (ADR-0022).
+#
+# Its job is small and stays small: terminate TLS, route, and apply a crude flood
+# guard. Anything that inspects or transforms a request body belongs in the API. The
+# edge stays logic-free for the same reason n8n does — logic that lives in a proxy
+# config is untestable and invisible in review.
+
+{
+	admin off
+	# Set ACME_EMAIL and use the site block below for a real domain; localhost is
+	# served over plain HTTP so local bring-up needs no certificate and works offline.
+	email {$ACME_EMAIL:admin@example.invalid}
+}
+
+(common) {
+	encode zstd gzip
+
+	header {
+		# Defence in depth. The API is machine-to-machine, but the operator surfaces
+		# behind this proxy are browsers.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
+
+# ── Local ────────────────────────────────────────────────────────────────────
+http://localhost, http://127.0.0.1 {
+	import common
+
+	# Health and metrics are NOT routed. Readiness is for the orchestrator, and the
+	# metrics endpoint is scraped on the internal network — neither belongs on the
+	# public edge.
+	@internal path /health/* /metrics
+	respond @internal 404
+
+	reverse_proxy zenith:8000 {
+		header_up X-Real-IP {remote_host}
+		# Continue the trace across the edge rather than starting a new one at it.
+		header_up X-Correlation-ID {http.request.header.X-Correlation-ID}
+	}
+}
+
+http://n8n.localhost {
+	import common
+	reverse_proxy n8n:5678
+}
+
+http://grafana.localhost {
+	import common
+	reverse_proxy grafana:3000
+}
+
+# ── Deployed ─────────────────────────────────────────────────────────────────
+# Uncomment and set DOMAIN for staging or production. Caddy obtains and renews the
+# certificate itself — no certbot, no cron job, no renewal outage.
+#
+# {$DOMAIN} {
+# 	import common
+#
+# 	@internal path /health/* /metrics
+# 	respond @internal 404
+#
+# 	reverse_proxy zenith:8000 {
+# 		header_up X-Real-IP {remote_host}
+# 	}
+# }
