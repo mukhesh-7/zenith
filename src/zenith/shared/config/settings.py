@@ -6,13 +6,16 @@ else in the codebase reads `os.environ`.
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from pydantic import Field, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from zenith.shared.config.sections.api import ApiSettings
 from zenith.shared.config.sections.database import DatabaseSettings
+from zenith.shared.config.sections.delivery import DeliverySettings
+from zenith.shared.config.sections.discovery import DiscoverySettings
 from zenith.shared.config.sections.observability import ObservabilitySettings
 from zenith.shared.config.sections.redis import RedisSettings
 from zenith.shared.config.sections.runtime import Environment, LogFormat, LogLevel, RuntimeSettings
@@ -24,8 +27,36 @@ from zenith.shared.config.sections.security import (
 from zenith.shared.config.sections.storage import StorageSettings
 from zenith.shared.config.sections.worker import WorkerSettings
 from zenith.shared.kernel.errors import ConfigurationError
+from zenith.shared.kernel.redaction import redact_setting
 
-__all__ = ["Environment", "LogFormat", "LogLevel", "Settings", "load_settings"]
+__all__ = [
+    "Environment",
+    "LogFormat",
+    "LogLevel",
+    "SettingView",
+    "Settings",
+    "load_settings",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class SettingView:
+    """One setting as an operator reads it: the variable name, not the field name.
+
+    `origin` answers the question that actually gets asked at 2am — "is this value
+    coming from my environment or is it the default I forgot to override?" — which no
+    amount of staring at the effective value can answer.
+    """
+
+    section: str
+    variable: str
+    value: str
+    origin: Literal["env", "default"]
+    required: bool
+
+    @property
+    def is_default(self) -> bool:
+        return self.origin == "default"
 
 
 class Settings(BaseSettings):
@@ -39,6 +70,8 @@ class Settings(BaseSettings):
 
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
+    discovery: DiscoverySettings = Field(default_factory=DiscoverySettings)
+    delivery: DeliverySettings = Field(default_factory=DeliverySettings)
     redis: RedisSettings = Field(default_factory=RedisSettings)
     storage: StorageSettings = Field(default_factory=StorageSettings)
     api: ApiSettings = Field(default_factory=ApiSettings)
@@ -112,6 +145,18 @@ class Settings(BaseSettings):
         return self
 
     @property
+    def notify_channels(self) -> list[str]:
+        """Which channels have credentials. Names only — never the credentials."""
+        channels = []
+        if self.delivery.enabled and self.delivery.telegram_configured:
+            channels.append("telegram")
+        if self.delivery.enabled and self.delivery.discord_webhook_url:
+            channels.append("discord")
+        if self.delivery.enabled and self.delivery.webhook_url:
+            channels.append("webhook")
+        return channels
+
+    @property
     def json_logs(self) -> bool:
         return self.runtime.log_format is LogFormat.JSON
 
@@ -135,12 +180,42 @@ class Settings(BaseSettings):
             "metrics_enabled": self.observability.metrics_enabled,
             "otel_enabled": self.observability.otel_enabled,
             "egress_allowlist_size": len(self.security.egress_allowlist),
+            "discovery_enabled": self.discovery.enabled,
+            "discovery_autopoll": self.discovery.autopoll,
+            "notify_channels": self.notify_channels,
         }
+
+    def describe_full(self) -> tuple[SettingView, ...]:
+        """Every setting, credentials removed, in declaration order.
+
+        `describe()` is the boot log line: presence, never values, because it is
+        shipped to a collector. This is the operator view, read by someone who already
+        has shell or debug access and needs to know where the service is pointing.
+        Locator values keep their host and lose their userinfo; everything else
+        credential-shaped is blanked. → `shared.kernel.redaction`
+        """
+        views: list[SettingView] = []
+        for section_name, (_, prefix) in _SECTIONS.items():
+            section = getattr(self, section_name)
+            provided = section.model_fields_set
+            for field_name, field in type(section).model_fields.items():
+                views.append(
+                    SettingView(
+                        section=section_name,
+                        variable=f"{prefix}{field_name.upper()}",
+                        value=redact_setting(field_name, getattr(section, field_name)),
+                        origin="env" if field_name in provided else "default",
+                        required=field.is_required(),
+                    )
+                )
+        return tuple(views)
 
 
 _SECTIONS: dict[str, tuple[type[BaseSettings], str]] = {
     "runtime": (RuntimeSettings, "ZENITH_"),
     "database": (DatabaseSettings, "ZENITH_DB_"),
+    "discovery": (DiscoverySettings, "ZENITH_DISCOVERY_"),
+    "delivery": (DeliverySettings, "ZENITH_NOTIFY_"),
     "redis": (RedisSettings, "ZENITH_REDIS_"),
     "storage": (StorageSettings, "ZENITH_S3_"),
     "api": (ApiSettings, "ZENITH_API_"),
@@ -172,6 +247,8 @@ def load_settings() -> Settings:
         return Settings(
             runtime=built["runtime"],
             database=built["database"],
+            discovery=built["discovery"],
+            delivery=built["delivery"],
             redis=built["redis"],
             storage=built["storage"],
             api=built["api"],

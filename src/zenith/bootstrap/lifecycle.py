@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import signal
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 
+from zenith.shared.kernel.clock import Clock, SystemClock
 from zenith.shared.observability.logging import get_logger
 
 _log = get_logger(__name__)
@@ -21,16 +23,30 @@ class Lifecycle:
     that has stopped accepting work.
     """
 
-    def __init__(self, *, grace_s: float = 30.0) -> None:
+    def __init__(self, *, grace_s: float = 30.0, clock: Clock | None = None) -> None:
         self._grace_s = grace_s
+        self._clock: Clock = clock or SystemClock()
         self._startup_complete = False
         self._shutting_down = False
+        self._started_at: datetime | None = None
         self._shutdown_hooks: list[tuple[str, ShutdownHook]] = []
         self._stop_requested = asyncio.Event()
 
     @property
     def startup_complete(self) -> bool:
         return self._startup_complete
+
+    @property
+    def started_at(self) -> datetime | None:
+        """None until startup completes — a process that never became ready has no
+        uptime worth reporting, and reporting one hides that fact."""
+        return self._started_at
+
+    @property
+    def uptime_s(self) -> float | None:
+        if self._started_at is None:
+            return None
+        return (self._clock.now() - self._started_at).total_seconds()
 
     @property
     def shutting_down(self) -> bool:
@@ -42,6 +58,7 @@ class Lifecycle:
 
     def mark_started(self) -> None:
         self._startup_complete = True
+        self._started_at = self._clock.now()
         _log.info("lifecycle.started")
 
     def on_shutdown(self, name: str, hook: ShutdownHook) -> None:

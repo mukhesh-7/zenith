@@ -20,7 +20,23 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-target_metadata = None
+# Importing each module's tables is what populates the metadata. Modules own their own
+# schema (platform may not import modules, R6), so there is no single models module to
+# import — the composition happens here, which is the one place allowed to know all of
+# them. A new module's tables must be added to this list or autogenerate will silently
+# propose dropping them.
+from zenith.modules.catalog.infrastructure import tables as catalog_tables  # noqa: E402
+from zenith.modules.delivery.infrastructure import tables as delivery_tables  # noqa: E402
+from zenith.modules.discovery.infrastructure import tables as discovery_tables  # noqa: E402
+from zenith.platform.db.base import Base  # noqa: E402
+
+_ = (
+    catalog_tables,
+    delivery_tables,
+    discovery_tables,
+)  # imported for their side effect on the metadata
+
+target_metadata = Base.metadata
 
 
 def _database_url() -> str:

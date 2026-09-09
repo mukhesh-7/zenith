@@ -18,7 +18,7 @@ from zenith.interfaces.http.dependencies import CONTAINER_STATE_KEY
 from zenith.interfaces.http.errors import install_error_handlers
 from zenith.interfaces.http.middleware.access_log import AccessLogMiddleware
 from zenith.interfaces.http.middleware.correlation import CorrelationIdMiddleware
-from zenith.interfaces.http.routers import health, metrics
+from zenith.interfaces.http.routers import browse, catalog, health, insights, metrics, ops
 from zenith.shared.kernel.health import check_all
 from zenith.shared.observability.logging import get_logger
 from zenith.shared.observability.metrics import PROCESS_INFO
@@ -73,6 +73,11 @@ def _install_common(app: FastAPI, container: Container) -> None:
     app.include_router(health.router)
     if container.settings.observability.metrics_enabled:
         app.include_router(metrics.router)
+    # Included on the worker and scheduler health apps too: a background role is
+    # exactly the one you cannot curl your way around, and it already serves the
+    # probes the console reads.
+    if container.settings.api.ops_console:
+        app.include_router(ops.router)
 
 
 def create_app(container: Container, *, manage_lifecycle: bool = True) -> FastAPI:
@@ -101,6 +106,20 @@ def create_app(container: Container, *, manage_lifecycle: bool = True) -> FastAP
         )
 
     _install_common(app, container)
+
+    # The catalog surface exists only where the pipeline was wired. A worker's health
+    # app has no discovery service, and a route that would 500 on every call is worse
+    # than a route that is honestly absent.
+    if container.discovery is not None and container.catalog is not None:
+        app.include_router(catalog.router)
+        app.include_router(browse.router)
+
+        # Comparison and notifications depend on different modules again. Registered
+        # separately so a build without them serves an honest 404 rather than a route
+        # that raises on every call.
+        if container.competition is not None and container.delivery is not None:
+            app.include_router(insights.router)
+
     return app
 
 

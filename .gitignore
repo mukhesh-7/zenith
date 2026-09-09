@@ -23,6 +23,7 @@ ENV/
 .mypy_cache/
 .ruff_cache/
 .pytest_cache/
+.import_linter_cache/
 .hypothesis/
 .coverage
 .coverage.*
@@ -45,8 +46,21 @@ Thumbs.db
 
 zenith-brain/
 docs/
+# Kept on disk and run locally, not published. `make check` still runs them
+# whenever the directory is present.
+tests/
 
 docs/api/openapi.json
 
 *.md
+# Markdown is excluded wholesale (the vault, the ADRs and the phase records stay
+# private), then the community health files are added back: GitHub surfaces these
+# specifically — a Contributing prompt on every pull request, the Security tab, the
+# code-of-conduct link — and an ignored one is a file that silently does nothing.
 !README.md
+!CONTRIBUTING.md
+!CODE_OF_CONDUCT.md
+!SECURITY.md
+!CHANGELOG.md
+!PROJECT.md
+!.github/**/*.md

@@ -22,7 +22,15 @@ make run
 ```
 
 One container with Postgres, Redis, MinIO, and the application inside it. Needs Docker
-and nothing else. Then open http://localhost:8000/health/dependencies.
+and nothing else. Then open **http://localhost:8000/ops** — a read-only operator
+console showing what the process is, which dependencies answered, and how fast.
+
+Or ask the same questions from a terminal:
+
+```bash
+make diagnose    # configuration and every dependency, once
+make console     # interactive operator shell
+```
 
 The other two ways run the same build:
 
@@ -127,12 +135,45 @@ and the worst outcome of a hostile one should be a wrong paragraph, not a wrong 
 ## Status
 
 The platform underneath the product is built and running: configuration, migrations,
-health checks, leader election, structured logging, graceful shutdown, and the container
-topology. Nothing ingests data yet — there are no connectors and no schema, so the
-models, benchmarks, and reports endpoints do not exist.
+health checks, leader election, structured logging, graceful shutdown, the container
+topology, and an operator surface — a console at `/ops` and a `zenith admin` CLI — for
+inspecting all of it.
+
+On top of it sits a **walking skeleton**: one thin vertical slice that works end to end.
+It polls the Hugging Face models API, stores the raw response before parsing it, filters
+out the quantisations and adapters that make up most of that firehose, deduplicates what
+is left into releases, and catalogues each model with per-field provenance that resolves
+back to the stored bytes. You can watch it happen:
+
+```bash
+make up && make migrate && make discover
+open http://localhost:8000/
+```
+
+The web app has six views: overview, models, compare, feed, sources and alerts. Select
+two to six models to compare them, and configure Telegram or Discord to be told when
+something new lands — see `PROJECT.md` for the two-minute version.
+
+That slice is **not the product**. The biggest thing still missing is benchmarks: model
+comparison exists, but it compares declared specifications, so nothing here yet knows
+which model is *better* — and it is written to refuse to imply otherwise. Charts, the
+analysis LLM and reports are also absent. Each is listed against the phase that owns it,
+so "missing" is never confused with "forgotten". The slice was built deliberately ahead
+of those phases, once, for a recorded reason:
+[ADR-0023](docs/adr/0023-walking-skeleton-before-phase-completion.md).
 
 Delivered in reviewed stages; the roadmap and what is currently in scope are in
 `zenith-brain/`.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the setup, the five architectural rules, and
+what this project deliberately refuses to do. Security problems go to
+[SECURITY.md](SECURITY.md), never a public issue.
+
+`make check` is the gate: formatting, linting, `mypy --strict`, the import contracts and
+the configuration checks. The test suite is kept locally and not published, so `make
+check` skips it on a clean clone — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Documentation
 

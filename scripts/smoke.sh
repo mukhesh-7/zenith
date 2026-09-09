@@ -45,6 +45,31 @@ check "dependency detail served"   curl -fsS "${API}/health/dependencies"
 check "metrics exposed"            curl -fsS "${API}/metrics"
 
 echo
+echo "Operator surface"
+
+check "console page served"        curl -fsS "${API}/ops"
+check "process info served"        curl -fsS "${API}/ops/info"
+
+# The console must work on a host with no egress — that is the host it is for.
+if curl -fsS "${API}/ops" 2>/dev/null | grep -q 'https://'; then
+    printf '  \033[31m✗\033[0m console loads nothing from the internet\n'
+    fail=$(( fail + 1 ))
+else
+    printf '  \033[32m✓\033[0m console loads nothing from the internet\n'
+    pass=$(( pass + 1 ))
+fi
+
+# The assertion that matters: no credential reaches an unauthenticated caller.
+if curl -fsS "${API}/ops/config" 2>/dev/null \
+    | grep -qE '"value"[[:space:]]*:[[:space:]]*"[^"]*://[^"]*:[^"@]+@'; then
+    printf '  \033[31m✗\033[0m config view leaks a credential\n'
+    fail=$(( fail + 1 ))
+else
+    printf '  \033[32m✓\033[0m config view carries no credential\n'
+    pass=$(( pass + 1 ))
+fi
+
+echo
 echo "Dependencies"
 
 deps=$(curl -fsS "${API}/health/dependencies" 2>/dev/null || echo '{}')
@@ -93,7 +118,7 @@ printf 'passed: %d   failed: %d\n' "$pass" "$fail"
 
 if (( fail > 0 )); then
     echo
-    echo "Try: make logs, or make diagnose" >&2
+    echo "Try: make diagnose, make logs, or make console for an interactive session." >&2
     exit 1
 fi
 

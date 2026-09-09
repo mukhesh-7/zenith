@@ -41,6 +41,8 @@ def required_variables() -> dict[str, bool]:
     prefixes = {
         "runtime": "ZENITH_",
         "database": "ZENITH_DB_",
+        "discovery": "ZENITH_DISCOVERY_",
+        "delivery": "ZENITH_NOTIFY_",
         "redis": "ZENITH_REDIS_",
         "storage": "ZENITH_S3_",
         "api": "ZENITH_API_",

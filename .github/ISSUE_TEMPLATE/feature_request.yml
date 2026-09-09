@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest something the project should do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Zenith is delivered in gated phases, and there are things it deliberately
+        refuses to do — both are listed in [CONTRIBUTING.md](../../CONTRIBUTING.md).
+        Checking there first may save you time.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you unable to do today? Describe the situation, not the solution.
+    validations: {required: true}
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like instead
+    validations: {required: true}
+  - type: textarea
+    id: cost
+    attributes:
+      label: What it would make harder
+      description: |
+        Every addition costs something. Naming the cost yourself makes the proposal much
+        easier to accept.
+    validations: {required: true}

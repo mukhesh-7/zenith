@@ -38,8 +38,17 @@ roles:
   worker <kind>              ingest, render, analysis, browser, delivery
   scheduler                  fire scheduled triggers (leader-elected)
   migrate [upgrade head]     apply migrations, then provision buckets
-  admin <command>            operator CLI; try: admin diagnose
+  admin <command>            operator CLI; try: admin help
   version                    print the version and exit
+
+admin commands:
+  diagnose                   configuration and every dependency probe
+  status | watch             the dependency board, once or continuously
+  ping [name ...]            probe dependencies; non-zero if a required one is down
+  wait [--timeout S]         block until dependencies are ready
+  config [section] [--all]   effective configuration, credentials removed
+  info | probes | routes     what this process is and what it was wired with
+  console                    interactive operator shell
 """
 
 

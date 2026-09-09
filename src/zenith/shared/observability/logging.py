@@ -5,27 +5,13 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import MutableMapping
-from typing import Any, Final
+from typing import Any
 
 import structlog
 from structlog.types import EventDict, Processor
 
+from zenith.shared.kernel.redaction import REDACTED, is_sensitive
 from zenith.shared.observability.context import UNSET, get_correlation_id
-
-_REDACTED: Final = "«redacted»"
-
-_SENSITIVE_KEY_FRAGMENTS: Final[tuple[str, ...]] = (
-    "password",
-    "secret",
-    "token",
-    "api_key",
-    "apikey",
-    "access_key",
-    "authorization",
-    "credential",
-    "dsn",
-    "private",
-)
 
 
 def _add_correlation_id(_logger: Any, _method: str, event_dict: EventDict) -> EventDict:
@@ -34,10 +20,15 @@ def _add_correlation_id(_logger: Any, _method: str, event_dict: EventDict) -> Ev
 
 
 def _redact_sensitive(_logger: Any, _method: str, event_dict: EventDict) -> EventDict:
+    """A log line is blanked outright, never scrubbed.
+
+    Logs are shipped, indexed, and retained; a scheme-and-host DSN in a search index is
+    still more than a log line needs. The operator config view scrubs instead — see
+    `shared.kernel.redaction`.
+    """
     for key in list(event_dict.keys()):
-        lowered = key.lower()
-        if any(fragment in lowered for fragment in _SENSITIVE_KEY_FRAGMENTS):
-            event_dict[key] = _REDACTED
+        if is_sensitive(key):
+            event_dict[key] = REDACTED
     return event_dict
 
 

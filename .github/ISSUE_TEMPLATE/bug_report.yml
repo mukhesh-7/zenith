@@ -1,0 +1,45 @@
+name: Bug report
+description: Something behaves differently from what it claims
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not report security problems here — see [SECURITY.md](../../SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what happened, and what you expected instead.
+    validations: {required: true}
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      placeholder: |
+        1. make up
+        2. make discover
+        3. …
+    validations: {required: true}
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        Output of `make diagnose` and `zenith admin info`. **Both redact credentials**,
+        but please read before pasting.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`zenith version`, or the commit you are on"
+    validations: {required: true}
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: "`make check` passes on an unmodified checkout"
+        - label: I have confirmed no credential appears in the output above
+          required: true

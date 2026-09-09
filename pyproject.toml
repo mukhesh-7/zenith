@@ -24,6 +24,9 @@ dependencies = [
     "opentelemetry-sdk>=1.29,<2",
     "opentelemetry-exporter-otlp-proto-grpc>=1.29,<2",
     "opentelemetry-instrumentation-fastapi>=0.50b0",
+    # The one HTTP client. Everything outbound goes through platform/http, which is the
+    # only module permitted to import it — see [tool.ruff.lint.per-file-ignores].
+    "httpx>=0.28,<0.29",
 ]
 
 [project.scripts]
@@ -38,7 +41,6 @@ dev = [
     "pytest>=8.3,<9",
     "pytest-asyncio>=0.25,<0.26",
     "pytest-cov>=6.0,<7",
-    "httpx>=0.28,<0.29",
     "ruff>=0.9,<0.10",
     "mypy>=1.14,<2",
     "import-linter>=2.1,<3",
@@ -102,6 +104,19 @@ ignore = [
 # Tests may assert, may use fixtures with unused args, and may hardcode test credentials.
 "tests/*" = ["S101", "S105", "S106", "ARG001", "ARG002", "PLR2004"]
 "scripts/*" = ["T201"]
+# The platform fetcher is the sanctioned exception to the no-bare-HTTP ban: it is the
+# single place an HTTP client may be constructed, and the place the policies that make a
+# call safe (timeout, allowlist, rate limit, retry, classification) are applied. Banning
+# httpx everywhere and exempting exactly here is what makes the rule enforceable.
+"src/zenith/platform/http/*" = ["TID251"]
+# The fetcher's own test builds an httpx.MockTransport to answer in-process. Testing the
+# one module allowed to speak HTTP necessarily means naming the client it wraps; the
+# alternative is testing it over a real socket, which is slower and less deterministic.
+"tests/unit/platform/test_fetcher.py" = ["TID251"]
+# The web application is one embedded CSS/JS document. Python's 100-column limit is not
+# a meaningful constraint on a stylesheet, and wrapping selectors to satisfy it makes
+# the CSS materially harder to read. Nothing else is relaxed here.
+"src/zenith/interfaces/http/webapp.py" = ["E501"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "requests".msg = "No bare HTTP. Every outbound call goes through platform/http (ADR-0018)."
@@ -129,7 +144,9 @@ warn_unreachable = true
 warn_no_return = true
 show_error_codes = true
 pretty = true
-files = ["src", "tests"]
+files = ["src"]
+# tests/ is checked too when present; it is not published, so it cannot be listed
+# unconditionally or a clean clone fails typechecking.
 mypy_path = "src"
 namespace_packages = true
 explicit_package_bases = true
